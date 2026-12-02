@@ -39,6 +39,16 @@ public static class BlogHtmlEndpoints
         }
         return (config["Blog:PublicSiteUrl"]??"https://www.cricastudio.com.br").TrimEnd('/');
     }
+    public static string PreferredArticleSite(string site,string locale)
+    {
+        // Do not migrate alternate deployments (e.g. local integration tests).
+        if(site is not ("https://www.cricastudio.com.br" or "https://www.cricastudio.com" or "https://cricastudio.com.br" or "https://cricastudio.com"))return site;
+        return locale switch {
+            "pt"=>"https://www.cricastudio.com.br",
+            "en" or "es"=>"https://www.cricastudio.com",
+            _=>site
+        };
+    }
     public static string PageTitle(string title)=>Regex.Replace(title.Trim(),@"(?:\s*[|–—-]\s*Crica Studio)+\s*$","",RegexOptions.IgnoreCase).Trim()+" | Crica Studio";
     private static async Task<string> Shell(IConfiguration config,BlogFrontendShell frontend,string locale,string title,string description,string canonical,string body,string extra,bool indexable,CancellationToken ct)
     {
@@ -100,9 +110,10 @@ public static class BlogHtmlEndpoints
             var post=await repo.GetBySlugAsync(locale,slug,ct);
             if(post is null||!post.Versions.TryGetValue(locale,out var v))return Results.NotFound();
             var content=await service.ContentAsync(v,locale,false,ct);
-            var canonical=Site(config,http)+Path(locale,v);
+            var site=Site(config,http);
+            var canonical=PreferredArticleSite(site,locale)+Path(locale,v);
             var extra=new StringBuilder($"<meta property=\"og:type\" content=\"article\"><meta property=\"og:image\" content=\"{E(post.Cover.StartsWith('/')?Site(config,http)+post.Cover:post.Cover)}\">");
-            foreach(var (lang,version) in post.Versions)extra.Append($"<link data-blog-alternate=\"true\" rel=\"alternate\" hreflang=\"{E(lang)}\" href=\"{E(Site(config,http)+Path(lang,version))}\">");
+            foreach(var (lang,version) in post.Versions)extra.Append($"<link data-blog-alternate=\"true\" rel=\"alternate\" hreflang=\"{E(lang)}\" href=\"{E(PreferredArticleSite(site,lang)+Path(lang,version))}\">");
             extra.Append("<script id=\"blog-article-schema\" type=\"application/ld+json\">"+JsonSerializer.Serialize(new Dictionary<string,object?>{{"@context","https://schema.org"},{"@type","Article"},{"headline",v.Title},{"description",v.Summary},{"image",post.Cover.StartsWith('/')?Site(config,http)+post.Cover:post.Cover},{"datePublished",v.PublishedAt??v.PublishAt},{"dateModified",v.UpdatedAt},{"inLanguage",locale},{"author",AuthorSchema(post,Site(config,http))},{"mainEntityOfPage",canonical}})+"</script>");
             var body=$"<main id=\"main\" class=\"blog-page container\"><a class=\"back-link\" href=\"/blog?idioma={E(locale)}\">← {Copy(locale,"Todas as histórias")}</a><article class=\"blog-article\"><header class=\"blog-article-heading\"><span class=\"eyebrow\">{Category(post,locale)}</span><h1>{E(v.Title)}</h1><p class=\"blog-deck\">{E(v.Summary)}</p>{AuthorMarkup(post)}</header><figure class=\"blog-article-cover\"><img src=\"{E(post.Cover)}\" alt=\"{E(v.Title)}\"></figure><div class=\"blog-prose\">{content.Html}</div></article>{AuthorAboutMarkup(post,locale)}</main>";
             http.Response.Headers.CacheControl="no-cache";
@@ -111,11 +122,14 @@ public static class BlogHtmlEndpoints
         app.MapGet("/blog-sitemap.xml",async(HttpContext http,IConfiguration config,IBlogRepository repo,CancellationToken ct)=>{
             XNamespace ns="http://www.sitemaps.org/schemas/sitemap/0.9";XNamespace xhtml="http://www.w3.org/1999/xhtml";
             var posts=await repo.SitemapAsync(ct);
+            var site=Site(config,http);
             var xml=new XElement(ns+"urlset",new XAttribute(XNamespace.Xmlns+"xhtml",xhtml));
             foreach(var post in posts) foreach(var (lang,version) in post.Versions)
             {
-                var url=new XElement(ns+"url",new XElement(ns+"loc",Site(config,http)+Path(lang,version)),new XElement(ns+"lastmod",version.UpdatedAt.ToString("O")));
-                foreach(var (alternate,v) in post.Versions)url.Add(new XElement(xhtml+"link",new XAttribute("rel","alternate"),new XAttribute("hreflang",alternate),new XAttribute("href",Site(config,http)+Path(alternate,v))));
+                var preferred=PreferredArticleSite(site,lang);
+                if(!string.Equals(new Uri(site).Host,new Uri(preferred).Host,StringComparison.OrdinalIgnoreCase))continue;
+                var url=new XElement(ns+"url",new XElement(ns+"loc",preferred+Path(lang,version)),new XElement(ns+"lastmod",version.UpdatedAt.ToString("O")));
+                foreach(var (alternate,v) in post.Versions)url.Add(new XElement(xhtml+"link",new XAttribute("rel","alternate"),new XAttribute("hreflang",alternate),new XAttribute("href",PreferredArticleSite(site,alternate)+Path(alternate,v))));
                 xml.Add(url);
             }
             return Results.Content(new XDocument(new XDeclaration("1.0","utf-8",null),xml).ToString(),"application/xml; charset=utf-8");
